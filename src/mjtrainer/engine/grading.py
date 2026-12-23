@@ -22,19 +22,27 @@ JUDGES = {  # in the order a combination names them; the first one's costs are s
 }
 DEFAULT = "H"
 LEGACY = "agreed"  # the old default: Miai C and Mortal reject it AND name the same better move
+# How several judges decide together. "+" has always meant all, so an old choice keeps its meaning.
+ANY, ALL = "|", "+"
 LIKED = 0.25  # Mortal gives no cost, so a move it picks this often counts as right too
 
 
 def parse(key: str) -> tuple[str, ...] | None:
-    """"H+C+Mortal" -> ("H", "C", "Mortal"): every judge chosen must reject a move."""
-    parts = key.split("+")
+    """"H|C|Mortal" (any of them is enough) or "H+C+Mortal" (all must reject a move) ->
+    ("H", "C", "Mortal"). One judge has no sign, so the rule changes nothing."""
+    parts = key.split(ANY if ANY in key else ALL)
     if not parts or len(set(parts)) != len(parts) or not all(p in JUDGES for p in parts):
         return None
     return tuple(j for j in JUDGES if j in parts)
 
 
-def key_of(judges) -> str:
-    return "+".join(j for j in JUDGES if j in judges)
+def key_of(judges, rule: str) -> str:
+    return rule.join(j for j in JUDGES if j in judges)
+
+
+def rule_of(key: str) -> str | None:
+    """How several judges decide together, ANY or ALL; None for one judge (or the old default)."""
+    return next((rule for rule in (ANY, ALL) if rule in key), None)
 
 
 def valid(key: str) -> bool:
@@ -44,11 +52,12 @@ def valid(key: str) -> bool:
 def name(key: str) -> str:
     if key == LEGACY:
         return "Miai C and Mortal, agreeing on the better move"
-    judges = parse(key) or ()
-    if len(judges) == len(JUDGES):
-        return "All five judges"
-    names = [JUDGES[j][0] for j in judges]
-    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    names = [JUDGES[j][0] for j in parse(key) or ()]
+    if len(names) == 1:
+        return names[0]
+    listed = ("the five judges" if len(names) == len(JUDGES)
+              else ", ".join(names[:-1]) + " and " + names[-1])
+    return f"{'any' if rule_of(key) == ANY else 'all'} of {listed}"
 
 
 def mortal_pick(d: dict) -> dict | None:
@@ -61,9 +70,13 @@ def mortal_pick(d: dict) -> dict | None:
 def regrade(d: dict, grader: str) -> dict:
     """The decision as `grader` sees it, best move first. Unchanged when it was never asked.
 
-    With several judges a move is a mistake only when every one of them rejects it. They may
-    still name different better moves: all of those count as right, the smallest cost is shown,
-    and `bests` keeps each judge's pick. A judge with no opinion on this spot is left out.
+    `bests` keeps each judge's pick, and a judge with no opinion on this spot is left out.
+    With several judges the choice says which rule holds:
+    - all ("H+C"): a mistake needs every one of them to reject the move. They may still name
+      different better moves: all of those count as right, and the smallest cost is shown.
+    - any ("H|C"): one that rejects it is enough. Right is what all of them accept or, where
+      there is no such move, each judge's own pick. The largest cost among those that reject it
+      is shown, with that judge's costs for the other moves.
     """
     judges = parse(grader)
     if grader == LEGACY or not judges:
@@ -75,12 +88,28 @@ def regrade(d: dict, grader: str) -> dict:
         return d
     if len(seen) == 1:
         return {**next(iter(seen.values())), "grader": grader}
+    bests = {JUDGES[j][0]: r["best"] for j, r in seen.items()}
+    if rule_of(grader) == ANY:
+        return {**_any(list(seen.values())), "grader": grader, "bests": bests}
     base = next(iter(seen.values()))
     right = list(dict.fromkeys(a for r in seen.values() for a in accepted(r)))
     return {**base, "grader": grader, "accepted": right,
             "mistake": all(r["mistake"] for r in seen.values()),
             "loss": min(r["loss"] for r in seen.values()),
-            "bests": {JUDGES[j][0]: r["best"] for j, r in seen.items()}}
+            "bests": bests}
+
+
+def _any(views: list[dict]) -> dict:
+    """One judge's view of the spot, with the right answers of all of them."""
+    against = [r for r in views if r["mistake"]]
+    base = max(against, key=lambda r: r["loss"]) if against else views[0]
+    shared = set.intersection(*(set(accepted(r)) for r in views))
+    # Whoever rejects your move accepts neither it nor names it best: `best` is never your mistake.
+    best = next((o for o in base["options"] if o["action"] in shared), base["options"][0])
+    options = [best, *(o for o in base["options"] if o is not best)]
+    right = ([o["action"] for o in options if o["action"] in shared]
+             or list(dict.fromkeys(r["best"] for r in (base, *views))))
+    return {**base, "options": options, "best": best["action"], "accepted": right}
 
 
 def _one(d: dict, grader: str) -> dict:

@@ -4,7 +4,8 @@ The web app never loads the game engine. It starts this process and sends one JS
 line on its input: {"id", "owner", "op", "by", ...}, and gets {"id", "ok", "saves"} or
 {"id", "error": {"status", "detail"}} back. `owner` says whose table it is: each owner has one
 table, at most MAX_TABLES are open at once, and one left alone for IDLE seconds is closed (what
-was played is already saved: a hand is saved as it ends). `by` is the player's choice of judges.
+was played is already saved: a hand is saved as it ends). `by` is the player's choice of
+judges and of the rule between them, as one string (see grading.parse).
 
 The `bots_*` ops are self-play, apart from those tables: one run at a time, whoever asks. The asker
 starts it, then has it deal a game, play it hand by hand and review turns, and stops it. A run left
