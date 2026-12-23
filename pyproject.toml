@@ -1,0 +1,43 @@
+[project]
+name = "mahjong-review-engine"
+version = "0.1.0"
+description = "Reviews Tenhou riichi mahjong games with Miai and Mortal"
+requires-python = ">=3.12,<3.13"
+license = "AGPL-3.0-or-later"
+dependencies = [
+    "torch>=2.4",
+    "numpy>=1.26",
+    "onnxruntime>=1.19",
+    "mahjong>=1.2.1",
+    "pg8000>=1.31",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mjtrainer"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
+
+[tool.ruff]
+line-length = 100
+
+# A server needs no graphics card: on Linux, take torch without NVIDIA's CUDA packages.
+[[tool.uv.index]]
+name = "torch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "torch-cpu", marker = "sys_platform == 'linux'" }]
+
+# pg8000 brings python-dateutil; 3 and later would also bring tzdata, which nothing here needs.
+[tool.uv]
+constraint-dependencies = ["python-dateutil<3"]

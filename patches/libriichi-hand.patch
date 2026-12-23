@@ -1,0 +1,159 @@
+diff --git a/libriichi/src/arena/hand.rs b/libriichi/src/arena/hand.rs
+new file mode 100644
+index 0000000..5518caf
+--- /dev/null
++++ b/libriichi/src/arena/hand.rs
+@@ -0,0 +1,126 @@
++//! One hand, stepped from Python, so that a person can sit at the table.
++use super::board::{Board, BoardState, Poll};
++use crate::mjai::EventExt;
++use crate::state::PlayerState;
++use crate::tile::Tile;
++use std::array;
++
++use anyhow::{Result, anyhow, ensure};
++use pyo3::prelude::*;
++use serde_json as json;
++
++#[pyclass]
++pub struct Hand {
++    state: BoardState,
++    ended: bool,
++}
++
++#[pymethods]
++impl Hand {
++    #[new]
++    fn new(kyoku: u8, honba: u8, kyotaku: u8, scores: [i32; 4], seed: (u64, u64)) -> Self {
++        let mut board = Board {
++            kyoku,
++            honba,
++            kyotaku,
++            scores,
++            ..Default::default()
++        };
++        board.init_from_seed(seed);
++        Self {
++            state: board.into_state(),
++            ended: false,
++        }
++    }
++
++    /// A hand dealt from given tiles instead of a seed, to replay a real game.
++    ///
++    /// Every list is taken from its end: the last tile of `yama` is drawn first, the last of
++    /// `dora_indicators` is shown at the start and the ones before it after each kan.
++    #[staticmethod]
++    #[allow(clippy::too_many_arguments)]
++    fn from_board(
++        kyoku: u8,
++        honba: u8,
++        kyotaku: u8,
++        scores: [i32; 4],
++        haipai: Vec<Vec<String>>,
++        yama: Vec<String>,
++        rinshan: Vec<String>,
++        dora_indicators: Vec<String>,
++        ura_indicators: Vec<String>,
++    ) -> Result<Self> {
++        fn tiles(names: &[String]) -> Result<Vec<Tile>> {
++            names
++                .iter()
++                .map(|t| t.parse::<Tile>().map_err(|e| anyhow!("bad tile {t}: {e:?}")))
++                .collect()
++        }
++        ensure!(haipai.len() == 4, "need four starting hands");
++        ensure!(yama.len() == 70, "the wall needs 70 tiles, got {}", yama.len());
++        ensure!(rinshan.len() == 4, "the dead wall needs 4 replacement tiles");
++        ensure!(dora_indicators.len() == 5 && ura_indicators.len() == 5, "need 5 dora and 5 ura indicators");
++        let mut hands = [[Tile::default(); 13]; 4];
++        for (hand, names) in hands.iter_mut().zip(&haipai) {
++            let got = tiles(names)?;
++            *hand = got
++                .try_into()
++                .map_err(|v: Vec<Tile>| anyhow!("a starting hand needs 13 tiles, got {}", v.len()))?;
++        }
++        let board = Board {
++            kyoku,
++            honba,
++            kyotaku,
++            scores,
++            haipai: hands,
++            yama: tiles(&yama)?,
++            rinshan: tiles(&rinshan)?,
++            dora_indicators: tiles(&dora_indicators)?,
++            ura_indicators: tiles(&ura_indicators)?,
++        };
++        Ok(Self {
++            state: board.into_state(),
++            ended: false,
++        })
++    }
++
++    /// Play the four reactions (mjai JSON or None) and run on until somebody can act.
++    /// Returns whether the hand is over.
++    fn step(&mut self, reactions: [Option<String>; 4]) -> Result<bool> {
++        ensure!(!self.ended, "the hand is over");
++        let mut evs: [EventExt; 4] = array::from_fn(|_| Default::default());
++        for (ev, text) in evs.iter_mut().zip(reactions) {
++            if let Some(text) = text {
++                *ev = json::from_str(&text)?;
++            }
++        }
++        self.ended = matches!(self.state.poll(evs)?, Poll::End);
++        Ok(self.ended)
++    }
++
++    /// Every event so far, with all tiles visible.
++    fn log(&self) -> Result<String> {
++        Ok(json::to_string(self.state.agent_context().log)?)
++    }
++
++    fn can_act(&self) -> [bool; 4] {
++        let states = self.state.agent_context().player_states;
++        array::from_fn(|i| !self.ended && states[i].last_cans().can_act())
++    }
++
++    fn player(&self, seat: usize) -> PlayerState {
++        self.state.agent_context().player_states[seat].clone()
++    }
++
++    /// (dealer repeats, somebody won, abortive draw, riichi sticks left, scores)
++    fn result(&self) -> (bool, bool, bool, u8, [i32; 4]) {
++        let r = self.state.end();
++        (
++            r.can_renchan,
++            r.has_hora,
++            r.has_abortive_ryukyoku,
++            r.kyotaku_left,
++            r.scores,
++        )
++    }
++}
+diff --git a/libriichi/src/arena/mod.rs b/libriichi/src/arena/mod.rs
+index 880cf87..8b69c67 100644
+--- a/libriichi/src/arena/mod.rs
++++ b/libriichi/src/arena/mod.rs
+@@ -1,5 +1,6 @@
+ mod board;
+ mod game;
++mod hand;
+ mod one_vs_three;
+ mod result;
+ mod two_vs_two;
+@@ -8,6 +9,7 @@ pub use board::Board;
+ pub use result::GameResult;
+ 
+ use crate::py_helper::add_submodule;
++use hand::Hand;
+ use one_vs_three::OneVsThree;
+ use two_vs_two::TwoVsTwo;
+ 
+@@ -19,6 +21,7 @@ pub(crate) fn register_module(
+     super_mod: &Bound<'_, PyModule>,
+ ) -> PyResult<()> {
+     let m = PyModule::new(py, "arena")?;
++    m.add_class::<Hand>()?;
+     m.add_class::<OneVsThree>()?;
+     m.add_class::<TwoVsTwo>()?;
+     add_submodule(py, prefix, super_mod, &m)
